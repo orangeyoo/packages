@@ -1,0 +1,75 @@
+From: XG2010G integration <xg2010g@local>
+Subject: rttable: fix use-after-free when aging out a route with no downstream listeners
+
+Problem (observed on hardware, XG2010G iStore firmware, igmpproxy 0.4-1):
+
+  igmpproxy crashes with SIGSEGV (procd exit_code 139) and is restarted
+  by procd roughly every 14 seconds whenever the IPTV upstream keeps
+  sending multicast while the LAN side has no IGMP subscriber (the real
+  home scenario: the set-top box is powered off).
+
+On-device reproduction (evidence wiro-20261117/iptv3-05-igmp.log,
+iptv3-03-diag.log):
+
+  * igmpproxy.conf: "phyint lan4 upstream altnet 0.0.0.0/0" plus
+    "phyint br-lan downstream"; br-lan carries an IP but has no carrier
+    and no group members.
+  * Upstream lan4 continuously receives multicast 192.168.0.50 ->
+    239.1.1.1; the kernel MFC upcall makes igmpproxy log
+    "Src0: 192.168.0.50, Dst: 239.1.1.1, OutVifs: 0x00000000".
+  * After the (robustness=2) aging rounds the daemon logs
+    "Removing group 239.1.1.1. Died of old age." ->
+    "Removing MFC: ... InpVIf: 0" ->
+    "MRT_DEL_MFC; Errno(2): No such file or directory" (the MFC was
+    never installed because vifBits == 0, so this warning itself is
+    benign) and dies immediately after the "(Remove route)" table dump.
+
+Root cause:
+
+  internAgeRoute() in src/rttable.c calls removeRoute(croute), which
+  frees the route entry (rttable.c:639, free(croute)).  Execution then
+  falls through to
+
+      rttable.c:713:  BIT_ZERO(croute->ageVifBits);
+
+  which writes four zero bytes into the freed entry (use-after-free).
+  Under musl libc this corrupts heap metadata; the next allocation on
+  the continuous multicast receive path trips musl's corruption check
+  (a_crash) and the process dies with SIGSEGV.  Reproduced on the build
+  host with AddressSanitizer:
+
+      ==NNN==ERROR: AddressSanitizer: heap-use-after-free
+      WRITE of size 4 at ... by thread T0:
+          #0 internAgeRoute src/rttable.c:713
+          #1 ageActiveRoutes src/rttable.c:504
+      freed by thread T0 here:
+          free ... in removeRoute src/rttable.c:639 <- internAgeRoute
+      previously allocated by thread T0 here:
+          malloc ... in insertRoute src/rttable.c:300 <- activateRoute
+
+Fix:
+
+  Return right after removeRoute(): the route entry is gone, so there
+  is nothing left to age in this round.  The unpatched write is both
+  undefined behavior and, on musl, the crash observed on the device.
+  With this patch the same driver prints "SURVIVED: no use-after-free"
+  under AddressSanitizer, and the route table dump after aging is
+  unchanged.
+
+Upstream status: not fixed upstream.  pali/igmpproxy master
+(eb0aec2a508e, 2023-01-02) still contains the defect and no issue or
+pull request tracks it; this is a local downstream fix carried by the
+XG2010G feed pin.
+
+--- a/src/rttable.c
++++ b/src/rttable.c
+@@ -704,6 +704,9 @@
+ 
+             // No activity was registered within the timelimit, so remove the route.
+             removeRoute(croute);
++            // removeRoute() freed croute; return instead of touching the
++            // freed entry again below (use-after-free on croute->ageVifBits).
++            return 1;
+         }
+         // Tell that the route was updated...
+         result = 1;
