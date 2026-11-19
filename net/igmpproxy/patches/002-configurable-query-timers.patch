@@ -1,0 +1,45 @@
+Subject: [PATCH] igmpproxy: accept bounded downstream query timers
+
+--- a/src/config.c
++++ b/src/config.c
+@@ -149,6 +149,40 @@
+                 currPtr = &tmpPtr->next;
+             }
+         }
++        else if(strcmp("query-timers", token)==0) {
++            /* Seconds, plus independent last-member count and robustness.
++             * IGMPv2 Max Resp Time is an 8-bit field in tenths of seconds.
++             */
++            unsigned int values[5];
++            const unsigned int mins[] = { 4, 1, 1, 1, 1 };
++            const unsigned int maxs[] = { 3600, 25, 25, 10, 7 };
++            for (unsigned int i = 0; i < 5; i++) {
++                char *end;
++                unsigned long val;
++                token = nextConfigToken();
++                if (!token || !*token || strspn(token, "0123456789") != strlen(token))
++                    goto invalid_timers;
++                val = strtoul(token, &end, 10);
++                if (*end || val < mins[i] || val > maxs[i])
++                    goto invalid_timers;
++                values[i] = val;
++            }
++            if (values[1] >= values[0] || values[2] > values[1])
++                goto invalid_timers;
++            commonConfig.queryInterval = values[0];
++            commonConfig.queryResponseInterval = values[1];
++            commonConfig.lastMemberQueryInterval = values[2];
++            commonConfig.lastMemberQueryCount = values[3];
++            commonConfig.robustnessValue = values[4];
++            commonConfig.startupQueryCount = values[4];
++            commonConfig.startupQueryInterval = values[0] / 4;
++            token = nextConfigToken();
++            continue;
++invalid_timers:
++            closeConfigFile();
++            my_log(LOG_WARNING, 0, "Invalid query-timers configuration");
++            return 0;
++        }
+         else if(strcmp("quickleave", token)==0) {
+             // Got a quickleave token....
+             my_log(LOG_DEBUG, 0, "Config: Quick leave mode enabled.");

@@ -19,6 +19,15 @@ igmp_header() {
 	rm -f /var/etc/igmpproxy.conf
 	[ $quickleave -gt 0 ] && echo "quickleave" >> /var/etc/igmpproxy.conf
 
+	local opt val timers= valid=1
+	for opt in query_interval query_response_interval last_member_interval last_member_count robustness; do
+		config_get val "$1" "$opt"
+		case "$val" in ''|*[!0-9]*) valid=0; break ;; esac
+		timers="$timers $val"
+	done
+	[ "$valid" = 0 ] || printf 'query-timers%s
+' "$timers" >> "$CONFIGFILE"
+
 	[ -L /etc/igmpproxy.conf ] || ln -nsf /var/etc/igmpproxy.conf /etc/igmpproxy.conf
 }
 
